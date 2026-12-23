@@ -26,6 +26,15 @@ function buildDigestText(state) {
     lines.push(`${pair.pair.padEnd(8)} ${pair.trendLabel.padEnd(9)} close ${priceText(pair, pair.price).padStart(8)} | day ${signedPct(pair.changePct).padStart(7)} | RSI ${pair.rsi14.toFixed(1).padStart(4)} | ATR ${pair.atrPips.toFixed(0).padStart(3)} pips | ${pair.setup ? pair.signalLabel : 'no setup'}`);
   }
   lines.push('');
+  const watched = state.pairs.filter((pair) => !pair.setup && pair.trend !== 'mixed');
+  if (watched.length) {
+    lines.push('WATCH LEVELS — where a setup would trigger (no order yet)');
+    for (const pair of watched) {
+      const side = pair.trend === 'up' ? 'BUY' : 'SELL';
+      lines.push(`${pair.pair.padEnd(8)} ${side} watch: price must reach ${priceText(pair, pair.triggerLevel)} and close ${pair.trend === 'up' ? 'above' : 'below'} the 20-day average (${priceText(pair, pair.ema20)}) with a ${pair.trend === 'up' ? 'higher' : 'lower'} close. Initial stop would be about ${(pair.slAtr * pair.atrPips).toFixed(0)} pips.`);
+    }
+    lines.push('');
+  }
   const bt = state.backtest;
   lines.push(`BACKTEST SNAPSHOT — ${bt.startDate} to ${bt.endDate} (${bt.years.toFixed(1)} years)`);
   lines.push(`Total return ${signedPct(bt.totalReturnPct)} | Annual ${signedPct(bt.cagrPct)} | Max drawdown ${bt.maxDrawdownPct.toFixed(2)}% | Profit factor ${bt.profitFactor === null ? '—' : bt.profitFactor.toFixed(2)} | Win rate ${bt.winRate === null ? '—' : bt.winRate.toFixed(1) + '%'} | ${bt.trades} trades`);
@@ -62,6 +71,7 @@ function buildDigestHtml(state) {
       <td style="padding:8px 10px;border-bottom:1px solid #ece8de;font-size:12px;color:#34453b;font-family:monospace">${esc(priceText(pair, pair.price))}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #ece8de;font-size:12px;color:${pair.changePct >= 0 ? '#157a56' : '#be4c3a'};font-family:monospace">${esc(signedPct(pair.changePct))}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #ece8de;font-size:12px;color:#34453b;font-family:monospace">${pair.rsi14.toFixed(1)}</td>
+      <td style="padding:8px 0 8px 10px;border-bottom:1px solid #ece8de;font-size:12px;color:#34453b;text-align:right;font-family:monospace">${!pair.setup && pair.trend !== 'mixed' ? esc(priceText(pair, pair.triggerLevel)) : '—'}</td>
       <td style="padding:8px 0 8px 10px;border-bottom:1px solid #ece8de;font-size:12px;color:#34453b;text-align:right;font-weight:700">${pair.setup ? esc(pair.signalLabel) : '—'}</td>
     </tr>`).join('');
 
@@ -81,7 +91,7 @@ function buildDigestHtml(state) {
       <tr><td style="padding:16px 28px 6px">
         <div style="font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#69756c;font-weight:700;margin-bottom:8px">Market scan</div>
         <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
-          <tr><th align="left" style="padding:0 10px 6px 0;font-size:9px;letter-spacing:.1em;color:#69756c">PAIR</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">TREND</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">CLOSE</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">DAY</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">RSI</th><th align="right" style="padding:0 0 6px 10px;font-size:9px;letter-spacing:.1em;color:#69756c">SIGNAL</th></tr>
+          <tr><th align="left" style="padding:0 10px 6px 0;font-size:9px;letter-spacing:.1em;color:#69756c">PAIR</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">TREND</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">CLOSE</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">DAY</th><th align="left" style="padding:0 10px 6px;font-size:9px;letter-spacing:.1em;color:#69756c">RSI</th><th align="right" style="padding:0 0 6px 10px;font-size:9px;letter-spacing:.1em;color:#69756c">WATCH</th><th align="right" style="padding:0 0 6px 10px;font-size:9px;letter-spacing:.1em;color:#69756c">SIGNAL</th></tr>
           ${scanRows}
         </table>
       </td></tr>
