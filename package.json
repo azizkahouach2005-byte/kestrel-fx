@@ -1,0 +1,16 @@
+{
+  "name": "kestrel-trading-desk",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Kestrel FX — daily forex signals, backtest, and a paper-trading dashboard.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check src/strategy.js && node --check src/market.js && node --check src/engine.js && node --check src/fx.js && node --check scripts/fx-backtest.js && node --check scripts/fx-daily.js && node --check public/app.js && node --check public/fx.js",
+    "fx:backtest": "node scripts/fx-backtest.js",
+    "fx:daily": "node scripts/fx-daily.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
