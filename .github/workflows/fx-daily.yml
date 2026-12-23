@@ -1,0 +1,52 @@
+name: Kestrel FX daily scan
+
+# Runs on GitHub's servers, so it does not depend on the Freebuff cloud session.
+# Hugging Face, Render, Railway or any other scheduler can run the same command instead:
+#   node scripts/fx-daily.js
+
+on:
+  schedule:
+    - cron: "15 22 * * *" # every day at 22:15 UTC (GitHub can start it a few minutes late)
+  workflow_dispatch: # manual run from the Actions tab
+    inputs:
+      dry_run:
+        description: "Scan and print signals only; do not send email"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kestrel-fx-daily
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # data/ holds the data cache and the "last digest sent" record.
+      # The cache keeps that record between runs, so a re-run does not send the same digest twice.
+      - name: Restore FX data state
+        uses: actions/cache@v4
+        with:
+          path: data
+          key: kestrel-fx-data-${{ github.run_id }}
+          restore-keys: |
+            kestrel-fx-data-
+
+      - name: Run daily scan and send email
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          DIGEST_TO: ${{ secrets.DIGEST_TO }}
+          DIGEST_FROM: ${{ secrets.DIGEST_FROM }}
+        run: node scripts/fx-daily.js ${{ inputs.dry_run && '--dry-run' || '' }}
