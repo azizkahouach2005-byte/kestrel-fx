@@ -25,18 +25,25 @@ function log(message) {
 }
 
 // Fallback for secrets saved under other names (for example in a GitHub environment):
-// a value that starts with "re_" is used as the Resend key, and a value that
-// contains "@" is used as the recipient address.
+// a value that contains a Resend key (re_...) is used as the key, and a value
+// that contains an email address is used as the recipient.
 function useFallbackSecrets() {
-  const extras = [process.env.DIGEST_EXTRA_A, process.env.DIGEST_EXTRA_B]
-    .map((value) => (value || '').trim())
-    .filter(Boolean);
+  const extras = [
+    ['DIGEST_EXTRA_A', process.env.DIGEST_EXTRA_A],
+    ['DIGEST_EXTRA_B', process.env.DIGEST_EXTRA_B],
+  ].map(([name, raw]) => {
+    const value = (raw || '').trim();
+    const keyMatch = value.match(/re_[A-Za-z0-9_]{8,}/);
+    const mailMatch = value.match(/[^\s@<>,;"']+@[^\s@<>,;"']+\.[A-Za-z]{2,}/);
+    log(`${name}: ${value ? 'set' : 'empty'}, length ${value.length}, Resend key: ${keyMatch ? 'yes' : 'no'}, email: ${mailMatch ? 'yes' : 'no'}.`);
+    return { key: keyMatch ? keyMatch[0] : '', mail: mailMatch ? mailMatch[0] : '' };
+  });
   if (!(process.env.RESEND_API_KEY || '').trim()) {
-    const key = extras.find((value) => value.startsWith('re_'));
+    const key = extras.map((item) => item.key).find(Boolean);
     if (key) process.env.RESEND_API_KEY = key;
   }
   if (!(process.env.DIGEST_TO || '').trim()) {
-    const to = extras.find((value) => value.includes('@'));
+    const to = extras.map((item) => item.mail).find(Boolean);
     if (to) process.env.DIGEST_TO = to;
   }
 }
