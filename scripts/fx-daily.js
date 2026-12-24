@@ -3,7 +3,8 @@
 // Standalone daily job for cron runners (for example GitHub Actions at 22:15 UTC):
 //   node scripts/fx-daily.js            scan, then email the digest once for the new daily close
 //   node scripts/fx-daily.js --dry-run  scan and print only; never sends email
-//   node scripts/fx-daily.js --force-send  send even if this date was already sent
+//   node scripts/fx-daily.js --force-send  send the latest digest now, even if this date was already sent
+//                                        or no new completed daily bar exists for today (for a test email)
 //
 // Exit code 0: scan done, or no new completed daily bar yet (weekend / holiday).
 // Exit code 1: scan failed, or email is not configured / was rejected.
@@ -23,7 +24,25 @@ function log(message) {
   console.log(`[fx-daily ${stamp()}] ${message}`);
 }
 
+// Fallback for secrets saved under other names (for example in a GitHub environment):
+// a value that starts with "re_" is used as the Resend key, and a value that
+// contains "@" is used as the recipient address.
+function useFallbackSecrets() {
+  const extras = [process.env.DIGEST_EXTRA_A, process.env.DIGEST_EXTRA_B]
+    .map((value) => (value || '').trim())
+    .filter(Boolean);
+  if (!(process.env.RESEND_API_KEY || '').trim()) {
+    const key = extras.find((value) => value.startsWith('re_'));
+    if (key) process.env.RESEND_API_KEY = key;
+  }
+  if (!(process.env.DIGEST_TO || '').trim()) {
+    const to = extras.find((value) => value.includes('@'));
+    if (to) process.env.DIGEST_TO = to;
+  }
+}
+
 (async () => {
+  useFallbackSecrets();
   const dataDir = process.env.FX_DATA_DIR
     ? path.resolve(process.env.FX_DATA_DIR)
     : path.join(__dirname, '..', 'data');
@@ -57,9 +76,12 @@ function log(message) {
     return;
   }
 
-  if (state.asOfDate !== todayKey) {
+  if (state.asOfDate !== todayKey && !forceSend) {
     log(`No new completed daily bar for ${todayKey} yet (market closed or holiday). Email skipped.`);
     return;
+  }
+  if (state.asOfDate !== todayKey) {
+    log(`No new completed daily bar for ${todayKey} yet (market closed or holiday). Sending the latest digest (${state.asOfDate}) because --force-send was used.`);
   }
 
   const delivery = state.delivery;
