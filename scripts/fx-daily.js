@@ -1,7 +1,7 @@
 'use strict';
 
-// Standalone daily job for cron runners (for example GitHub Actions at 22:15 UTC):
-//   node scripts/fx-daily.js            scan, then email the digest once for the new daily close
+// Standalone daily job for cron runners (for example GitHub Actions at the New York session open):
+//   node scripts/fx-daily.js            scan, then email the digest once for each new completed daily bar
 //   node scripts/fx-daily.js --dry-run  scan and print only; never sends email
 //   node scripts/fx-daily.js --force-send  send the latest digest now, even if this date was already sent
 //                                        or no new completed daily bar exists for today (for a test email)
@@ -48,6 +48,28 @@ function useFallbackSecrets() {
   }
 }
 
+// Scheduled runs act only at the New York session open: Monday to Friday, 9:30 to 11:14 New York time.
+// GitHub cron runs in UTC, so this check uses New York time to follow summer time automatically.
+function newYorkOpenCheck(now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value])
+  );
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  const workday = !['Sat', 'Sun'].includes(parts.weekday);
+  return {
+    ok: workday && minutes >= 9 * 60 + 30 && minutes < 11 * 60 + 15,
+    label: `${parts.weekday} ${parts.hour}:${parts.minute} New York time`,
+  };
+}
+
 async function reportDelivery(id) {
   for (let attempt = 1; attempt <= 6; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 6000));
@@ -75,6 +97,16 @@ async function reportDelivery(id) {
 
 (async () => {
   useFallbackSecrets();
+
+  const scheduledRun = !dryRun && !forceSend;
+  if (scheduledRun) {
+    const ny = newYorkOpenCheck();
+    if (!ny.ok) {
+      log(`Outside the New York open window (now ${ny.label}). Scan skipped.`);
+      return;
+    }
+  }
+
   const dataDir = process.env.FX_DATA_DIR
     ? path.resolve(process.env.FX_DATA_DIR)
     : path.join(__dirname, '..', 'data');
@@ -86,7 +118,6 @@ async function reportDelivery(id) {
   await engine.rebuild({ force: true });
 
   const state = engine.snapshot();
-  const todayKey = new Date().toISOString().slice(0, 10);
   const closeLabel = `${String(CLOSE_HOUR_UTC).padStart(2, '0')}:${String(CLOSE_MINUTE_UTC).padStart(2, '0')} UTC`;
 
   log(`Latest completed daily bar: ${state.asOfDate} (${state.asOfLabel}).`);
@@ -108,12 +139,9 @@ async function reportDelivery(id) {
     return;
   }
 
-  if (state.asOfDate !== todayKey && !forceSend) {
-    log(`No new completed daily bar for ${todayKey} yet (market closed or holiday). Email skipped.`);
-    return;
-  }
+  const todayKey = new Date().toISOString().slice(0, 10);
   if (state.asOfDate !== todayKey) {
-    log(`No new completed daily bar for ${todayKey} yet (market closed or holiday). Sending the latest digest (${state.asOfDate}) because --force-send was used.`);
+    log(`Bar ${state.asOfDate} is the latest completed daily bar (market closed, weekend or holiday, or today's bar is still forming).`);
   }
 
   const delivery = state.delivery;
@@ -126,7 +154,7 @@ async function reportDelivery(id) {
     return;
   }
 
-  log(`Sending digest to ${delivery.to.join(', ')} (scheduled close ${closeLabel})...`);
+  log(`Sending digest to ${delivery.to.join(', ')} (run ${closeLabel})...`);
   const result = await engine.sendDigestInternal();
   log(`Digest sent for ${state.asOfDate}. Resend id: ${result.id || 'n/a'}.`);
   if (result.id) await reportDelivery(result.id);
