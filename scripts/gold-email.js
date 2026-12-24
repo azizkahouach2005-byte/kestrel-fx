@@ -1,9 +1,6 @@
 'use strict';
 
-// Email helpers for the gold scalper job: Resend sender, secret fallback, email templates.
-
-const STOP_ATR_MULT = 4;
-const DAILY_ATR_MIN_PCT = 1.6;
+// Email helpers for the Kestrel Gold job: Resend sender, secret fallback, email templates.
 
 function stamp() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
@@ -57,67 +54,104 @@ async function sendEmail(subject, text, html) {
   return id;
 }
 
-function buildSignalEmail(scan, signal) {
-  const dir = signal.side === 1 ? 'BUY' : 'SELL';
-  const stopPts = Math.abs(signal.entry - signal.stop);
-  const subject = `Kestrel Gold ${dir} signal: entry ${fmt(signal.entry)} stop ${fmt(signal.stop)} (exit 18:00 UTC)`;
+const DISCLAIMER = 'Research signal only. Gold trading carries high risk. Past results do not guarantee future returns. This is not financial advice.';
+
+function wrapHtml(title, lines) {
+  return `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111"><h2>${title}</h2><pre style="white-space:pre-wrap;font-family:inherit">${lines}</pre><p style="color:#555;font-size:12px">${DISCLAIMER}</p></div>`;
+}
+
+function buildEntryEmail(info) {
+  const { side, entry, stop, R, barTime, rangeHigh, rangeLow, daily, source } = info;
+  const dir = side === 1 ? 'BUY' : 'SELL';
+  const stopPts = Math.abs(entry - stop);
+  const activatePrice = entry + side * R;
+  const stopAfter = entry + side * 0.1 * R;
+  const trailPrice = side === 1 ? '1.5R below the best price' : '1.5R above the best price';
+  const trend = daily.close >= daily.ema50 ? 'up, buys only' : 'down, sells only';
+  const prefix = info.test ? '[TEST] ' : '';
+  const subject = `${prefix}Kestrel Gold ${dir} signal: entry ${fmt(entry)} stop ${fmt(stop)} (London breakout)`;
   const lines = [
-    'KESTREL GOLD - 15-MINUTE BREAKOUT SIGNAL',
+    'KESTREL GOLD - LONDON OPENING-RANGE BREAKOUT SIGNAL',
     '',
     'Pair        : GOLD (XAU/USD)',
     `Side        : ${dir}`,
-    `Entry ref   : ${fmt(signal.entry)} (close of the ${signal.barTime} UTC 15m bar; fills at the next bar open)`,
-    `Stop        : ${fmt(signal.stop)} (${fmt(stopPts)} USD/oz = ${STOP_ATR_MULT} x ATR(14) ${fmt(signal.atr)})`,
-    `Exit time   : ${signal.date} 18:00 UTC close. No overnight, no take-profit, no trailing stop.`,
-    `Size        : risk 1% of equity. Ounces = (equity x 0.01) / ${fmt(stopPts)}. Example: $10,000 -> $100 / ${fmt(stopPts)} = ${fmt(100 / stopPts, 3)} oz.`,
+    `Entry ref   : ${fmt(entry)} (close of the ${barTime} UTC 15m bar; enter at market now)`,
+    `Stop        : ${fmt(stop)} (${fmt(stopPts)} USD/oz = 1 x daily ATR(14) ${fmt(R)})`,
+    `Size        : risk 0.5% of equity. Ounces = (equity x 0.005) / ${fmt(stopPts)}. Example: $10,000 -> $50 / ${fmt(stopPts)} = ${fmt(50 / stopPts, 3)} oz.`,
+    `Stop rules  : at ${fmt(activatePrice)} (entry + 1R) move the stop to ${fmt(stopAfter)} (entry + 0.1R).`,
+    `              After that, trail the stop ${trailPrice}. No fixed target.`,
+    'Hold        : until the stop is hit. This can take days. The system watches the stop and emails the exit.',
     '',
     'Why:',
-    `  Asian range 00:00-08:00 UTC: high ${fmt(signal.rangeHigh)}, low ${fmt(signal.rangeLow)}`,
-    `  First 15m close outside the range: ${fmt(signal.entry)}`,
-    `  Daily trend (${scan.daily.date} close ${fmt(scan.daily.close)} vs 50-day EMA ${fmt(scan.daily.ema50)}): ${scan.daily.close >= scan.daily.ema50 ? 'up, buys only' : 'down, sells only'}`,
-    `  Daily ATR ${fmt(scan.daily.atr)} = ${fmt(scan.daily.atrPct, 2)}% of price (minimum ${DAILY_ATR_MIN_PCT}%)`,
-    `  Data source: ${scan.source || 'tokenized gold 15m bars'}`,
+    `  London opening range (08:00-11:00 London time): high ${fmt(rangeHigh)}, low ${fmt(rangeLow)}`,
+    `  First 15m close outside the range: ${fmt(entry)}`,
+    `  Daily trend (${daily.date} close ${fmt(daily.close)} vs 50-day EMA ${fmt(daily.ema50)}): ${trend}`,
+    `  Data source: ${source}`,
     '',
-    'One signal a day. Place the order and the stop with your broker. Exit at 18:00 UTC whatever happens.',
-    'Research signal only. Gold trading carries high risk. Past results do not guarantee future returns. This is not financial advice.',
+    'Up to 3 trades can be open at once. One new trade a day at most.',
+    DISCLAIMER,
   ];
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111">
 <h2>Kestrel Gold: ${dir} signal</h2>
 <p><b>Pair:</b> GOLD (XAU/USD)<br><b>Side:</b> ${dir}<br>
-<b>Entry reference:</b> ${fmt(signal.entry)} (15m close ${signal.barTime} UTC; fills at next open)<br>
-<b>Stop:</b> ${fmt(signal.stop)} (${fmt(stopPts)} USD/oz)<br>
-<b>Exit:</b> ${signal.date} 18:00 UTC close. No target, no trailing stop.<br>
-<b>Size:</b> (equity x 0.01) / ${fmt(stopPts)} ounces<br>
-<b>Asian range:</b> high ${fmt(signal.rangeHigh)}, low ${fmt(signal.rangeLow)}</p>
-<p style="color:#555;font-size:12px">Research signal only. Gold trading carries high risk. Not financial advice.</p></div>`;
+<b>Entry reference:</b> ${fmt(entry)} (15m close ${barTime} UTC; enter at market now)<br>
+<b>Stop:</b> ${fmt(stop)} (${fmt(stopPts)} USD/oz = 1 x daily ATR)<br>
+<b>Size:</b> (equity x 0.005) / ${fmt(stopPts)} ounces<br>
+<b>Stop rules:</b> at ${fmt(activatePrice)} move the stop to ${fmt(stopAfter)}; then trail ${trailPrice}. No target.<br>
+<b>London range:</b> high ${fmt(rangeHigh)}, low ${fmt(rangeLow)}<br>
+<b>Daily trend:</b> ${trend} (close ${fmt(daily.close)} vs 50-day EMA ${fmt(daily.ema50)})<br>
+<b>Data source:</b> ${source}</p>
+<p style="color:#555;font-size:12px">${DISCLAIMER}</p></div>`;
   return { subject, text: lines.join('\n'), html };
 }
 
-function buildSummaryEmail(scan, state) {
-  const signal = state.signal;
-  const subject = signal
-    ? `Kestrel Gold day summary ${state.date}: ${signal.side === 1 ? 'BUY' : 'SELL'} signal at ${fmt(signal.entry)}, stop ${fmt(signal.stop)}`
-    : `Kestrel Gold day summary ${state.date}: no setup today`;
-  const lines = ['KESTREL GOLD - 15-MINUTE BREAKOUT: END OF DAY SUMMARY', '', `Date: ${state.date} (UTC)`];
-  if (signal) {
-    lines.push(
-      `Signal today: ${signal.side === 1 ? 'BUY' : 'SELL'} at ${fmt(signal.entry)}, stop ${fmt(signal.stop)}, sent ${signal.sentAt} UTC.`,
-      'Exit any open trade at the 18:00 UTC close.'
-    );
-  } else {
-    lines.push('Signal today: none.', 'No position was opened by this system today.');
-  }
-  if (scan.range) lines.push(`Asian range: high ${fmt(scan.range.high)}, low ${fmt(scan.range.low)} (${scan.range.bars} bars).`);
-  else lines.push('Asian range: not available (market closed or no bars).');
-  if (scan.daily) {
-    lines.push(`Daily trend: ${scan.daily.close >= scan.daily.ema50 ? 'up' : 'down'} (close ${fmt(scan.daily.close)} vs 50-day EMA ${fmt(scan.daily.ema50)}).`);
-    lines.push(`Daily ATR filter: ${fmt(scan.daily.atrPct, 2)}% of price (need ${DAILY_ATR_MIN_PCT}%) -> ${scan.daily.atrOk ? 'pass' : 'blocked'}.`);
-  }
-  lines.push(`Latest completed 15m bar: ${scan.latest ? `${scan.latest.time} UTC, close ${fmt(scan.latest.close)}` : 'none'}${scan.stale ? ` (STALE: ${scan.staleMinutes} minutes old)` : ''}.`);
-  lines.push(`Data source: ${scan.source || 'tokenized gold 15m bars'}.`);
-  lines.push('', 'Next scan: tomorrow from 08:00 UTC. One trade a day at most.', 'Research signal only. Not financial advice.');
-  const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111"><h2>Kestrel Gold summary: ${state.date}</h2><pre style="white-space:pre-wrap;font-family:inherit">${lines.slice(2).join('\n')}</pre></div>`;
-  return { subject, text: lines.join('\n'), html };
+function buildExitEmail(info) {
+  const { side, entry, exit, r, entryTime, exitTime, reason, remaining, openedDate } = info;
+  const dir = side === 1 ? 'LONG' : 'SHORT';
+  const rText = `${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
+  const subject = `Kestrel Gold EXIT: ${dir} closed at ${fmt(exit)} (${rText})`;
+  const pct = r * 0.5;
+  const lines = [
+    'KESTREL GOLD - TRADE CLOSED',
+    '',
+    `Position    : ${dir} from ${fmt(entry)}, opened ${entryTime} UTC (day ${openedDate})`,
+    `Exit        : ${fmt(exit)} at ${exitTime} UTC`,
+    `Trigger     : ${reason}`,
+    `Result      : ${rText} (about ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% of equity at 0.5% risk per trade)`,
+    '',
+    remaining.length ? 'Still open:' : 'No open positions now.',
+    ...remaining.map((line) => `  ${line}`),
+    '',
+    DISCLAIMER,
+  ];
+  return { subject, text: lines.join('\n'), html: wrapHtml(`Kestrel Gold: ${dir} closed ${rText}`, lines.slice(2).join('\n')) };
 }
 
-module.exports = { useFallbackSecrets, sendEmail, buildSignalEmail, buildSummaryEmail };
+function buildSummaryEmail(info) {
+  const { date, openLines, events, range, daily, latest, source } = info;
+  const head = openLines.length ? `${openLines.length} open position${openLines.length === 1 ? '' : 's'}` : 'no open positions';
+  const subject = `Kestrel Gold day summary ${date}: ${head}`;
+  const lines = [
+    'KESTREL GOLD - LONDON BREAKOUT: END OF DAY SUMMARY',
+    '',
+    `Date (UTC)  : ${date}`,
+    '',
+    'Today:',
+    ...(events.length ? events.map((e) => `  ${e}`) : ['  No trades today.']),
+    '',
+    'Open positions:',
+    ...(openLines.length ? openLines.map((l) => `  ${l}`) : ['  None.']),
+    '',
+    range ? `London range today: high ${fmt(range.high)}, low ${fmt(range.low)} (${range.bars} bars).` : 'London range today: not available (market closed or no bars).',
+  ];
+  if (daily) {
+    lines.push(`Daily trend: ${daily.close >= daily.ema50 ? 'up (buys only)' : 'down (sells only)'} (close ${fmt(daily.close)} vs 50-day EMA ${fmt(daily.ema50)}).`);
+    lines.push(`Daily ATR(14): ${fmt(daily.atr)} (${fmt(daily.atrPct, 2)}% of price).`);
+  }
+  lines.push(`Latest completed 15m bar: ${latest ? `${latest.time} UTC, close ${fmt(latest.close)}` : 'none'}.`);
+  lines.push(`Data source: ${source}.`);
+  lines.push('', 'Scans run every 15 minutes around the clock, so stops are watched overnight.', DISCLAIMER);
+  return { subject, text: lines.join('\n'), html: wrapHtml(`Kestrel Gold summary: ${date}`, lines.slice(2).join('\n')) };
+}
+
+module.exports = { useFallbackSecrets, sendEmail, buildEntryEmail, buildExitEmail, buildSummaryEmail };
