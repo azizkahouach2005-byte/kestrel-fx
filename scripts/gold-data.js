@@ -29,6 +29,20 @@ async function getJson(url) {
 }
 
 const validBar = (b) => [b.open, b.high, b.low, b.close].every((v) => Number.isFinite(v) && v > 0) && b.high >= b.low;
+// Drop bad prints from thin token books: impossible wicks, or >2.5% spikes on tiny volume.
+const badWick = (b) => b.high > Math.max(b.open, b.close) * 1.05 || b.low < Math.min(b.open, b.close) * 0.95;
+function sanitize(bars) {
+  const out = [];
+  for (const b of bars) {
+    const prev = out[out.length - 1];
+    const jump = prev ? Math.abs(b.close - prev.close) / prev.close : 0;
+    const range = (b.high - b.low) / b.close;
+    if (badWick(b)) continue;
+    if (b.volume < 1000 && (range > 0.025 || jump > 0.025)) continue;
+    out.push(b);
+  }
+  return out;
+}
 
 async function fetchKuCoin() {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -45,7 +59,7 @@ async function fetchKuCoin() {
     .map((r) => ({ t: Number(r[0]) * 1000, open: Number(r[1]), high: Number(r[3]), low: Number(r[4]), close: Number(r[2]), volume: Number(r[5]) }))
     .filter(validBar)
     .sort((a, b) => a.t - b.t);
-  return { source: 'KuCoin PAXG/USDT', bars: map(k15.data), daily: map(k1d.data) };
+  return { source: 'KuCoin PAXG/USDT', bars: sanitize(map(k15.data)), daily: map(k1d.data).filter((b) => !badWick(b)) };
 }
 
 async function fetchOkx() {
@@ -60,7 +74,7 @@ async function fetchOkx() {
     .map((r) => ({ t: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]) }))
     .filter(validBar)
     .sort((a, b) => a.t - b.t);
-  return { source: 'OKX XAUT/USDT', bars: map(o15.data), daily: map(o1d.data) };
+  return { source: 'OKX XAUT/USDT', bars: sanitize(map(o15.data)), daily: map(o1d.data).filter((b) => !badWick(b)) };
 }
 
 async function fetchGoldData() {
