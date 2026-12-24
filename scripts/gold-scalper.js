@@ -1,6 +1,7 @@
 'use strict';
 
-// Kestrel Gold: 15-minute gold (GC=F) Asian-range breakout signal job.
+// Kestrel Gold: 15-minute gold (XAU/USD) Asian-range breakout signal job.
+// Data: fresh 15-minute tokenized gold bars (KuCoin PAXG/USDT, fallback OKX XAUT/USDT), see gold-data.js.
 // Rules (tested in scripts/gold-backtest.js --strategy=asia, from github.com/Kla1524/GoldScalperM15):
 //   Range  : high and low of 00:00-08:00 UTC (Asian session)
 //   Filter : daily ATR(14) >= 1.6% of previous daily close
@@ -18,9 +19,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { useFallbackSecrets, sendEmail, buildSignalEmail, buildSummaryEmail } = require('./gold-email');
+const { fetchGoldData } = require('./gold-data');
 
-const SYMBOL = 'GC=F';
-const INTERVAL = '15m';
 const BAR_MS = 15 * 60 * 1000;
 const ATR_LEN = 14;
 const STOP_ATR_MULT = 4;
@@ -44,23 +44,7 @@ function log(message) {
 const fmt = (value, digits = 2) => Number(value).toFixed(digits);
 const utcDate = (ms) => new Date(ms).toISOString().slice(0, 10);
 const utcMinutes = (ms) => { const d = new Date(ms); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
-
-async function fetchChart(symbol, interval, range) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!res.ok) throw new Error(`Yahoo HTTP ${res.status} for ${symbol} ${interval}`);
-  const json = await res.json();
-  const result = json.chart && json.chart.result && json.chart.result[0];
-  if (!result) throw new Error(`Yahoo returned no data for ${symbol} ${interval}`);
-  const q = result.indicators.quote[0];
-  const bars = [];
-  for (let i = 0; i < result.timestamp.length; i += 1) {
-    const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i];
-    if (![o, h, l, c].every(Number.isFinite)) continue;
-    bars.push({ t: result.timestamp[i] * 1000, open: o, high: h, low: l, close: c });
-  }
-  return { bars, meta: result.meta || {} };
-}
+const isWeekday = (ms) => { const d = new Date(ms).getUTCDay(); return d >= 1 && d <= 5; };
 
 function ema(values, span) {
   const k = 2 / (span + 1);
@@ -129,11 +113,14 @@ async function main() {
   const todayKey = utcDate(nowMs);
   const todayStart = Date.parse(`${todayKey}T00:00:00Z`);
 
-  const intraday = await fetchChart(SYMBOL, INTERVAL, '5d');
-  const daily = await fetchChart(SYMBOL, '1d', '1y');
+  const feed = await fetchGoldData();
+  if (feed.errors.length) log(`Data source warnings: ${feed.errors.join(' | ')}`);
+  log(`Data source: ${feed.source}.`);
 
-  // Only completed bars: a bar stamped 08:00 covers 08:00-08:15.
-  const bars = intraday.bars.filter((b) => b.t + BAR_MS <= nowMs);
+  // Only completed bars on trading days (Monday to Friday, like the gold market).
+  // A bar stamped 08:00 covers 08:00-08:15.
+  const bars = feed.bars.filter((b) => b.t + BAR_MS <= nowMs && isWeekday(b.t));
+  const dailyBars = feed.daily.filter((b) => isWeekday(b.t));
   const latest = bars[bars.length - 1] || null;
   const rangeBars = bars.filter((b) => b.t >= todayStart && utcMinutes(b.t) < RANGE_END_MIN);
   const range = rangeBars.length
@@ -145,7 +132,7 @@ async function main() {
     : null;
   const atrArr = atrSeries(bars, ATR_LEN);
   const atr = atrArr.length ? atrArr[atrArr.length - 1] : NaN;
-  const dailyCtx = dailyContext(daily.bars, todayKey);
+  const dailyCtx = dailyContext(dailyBars, todayKey);
   const dailyAt = dailyCtx && Number.isFinite(dailyCtx.ema50) && Number.isFinite(dailyCtx.atr)
     ? { ...dailyCtx, atrOk: dailyCtx.atrPct >= DAILY_ATR_MIN_PCT }
     : null;
@@ -165,6 +152,7 @@ async function main() {
     daily: dailyAt,
     stale,
     staleMinutes: Number.isFinite(staleMinutes) ? staleMinutes : null,
+    source: feed.source,
   };
 
   log(`Gold scan ${todayKey} ${new Date(nowMs).toISOString().slice(11, 16)} UTC | bars today ${bars.filter((b) => b.t >= todayStart).length}`);
@@ -239,10 +227,10 @@ async function main() {
     log('Signal already sent today. No second signal.');
   }
 
-  // 2) One warning a day if the Yahoo intraday feed lags while the session is open.
+  // 2) One warning a day if the data feed lags while the session is open.
   if (stale && !state.staleWarned) {
     await sendEmail(
-      `Kestrel Gold warning: Yahoo 15m gold data is ${staleMinutes} minutes old`,
+      `Kestrel Gold warning: gold 15m data is ${staleMinutes} minutes old`,
       `Kestrel Gold cannot scan right now.\n\nThe latest completed 15-minute gold bar is ${scan.latest.time} UTC, ${staleMinutes} minutes old, while the entry window is open.\nNo signal will be sent from old bars. A new signal will go out only if fresh data arrives before 18:00 UTC.\n\nResearch signal only. Not financial advice.`,
       `<p>Kestrel Gold cannot scan right now. The latest completed 15-minute gold bar is <b>${scan.latest.time} UTC</b>, ${staleMinutes} minutes old.</p><p>No signal will be sent from old bars. A signal goes out only if fresh data arrives before 18:00 UTC.</p>`
     );
