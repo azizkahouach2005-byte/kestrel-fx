@@ -1,16 +1,9 @@
-name: Kestrel FX daily scan
+name: Kestrel FX daily scan (paused)
 
-# Runs on GitHub's servers, so it does not depend on the Freebuff cloud session.
-# Render, Railway, Fly.io or any other scheduler can run the same command instead:
-#   node scripts/fx-daily.js
+# PAUSED: the bot now runs the gold scalper instead (.github/workflows/gold-scalper.yml).
+# This daily FX scan only runs when started by hand from the Actions tab.
 
 on:
-  schedule:
-    # New York session open is 9:30 New York time: 14:30 UTC in winter, 13:30 UTC in summer.
-    # GitHub cron uses UTC, so the job checks New York time itself and runs only between
-    # 9:30 and 11:14 New York time, Monday to Friday. The 3 UTC times cover both winter and summer
-    # and allow for GitHub starting the job late.
-    - cron: "30 13,14,15 * * 1-5"
   workflow_dispatch: # manual run from the Actions tab
     inputs:
       dry_run:
