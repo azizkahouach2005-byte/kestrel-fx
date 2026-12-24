@@ -48,6 +48,31 @@ function useFallbackSecrets() {
   }
 }
 
+async function reportDelivery(id) {
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    let res;
+    try {
+      res = await fetch(`https://api.resend.com/emails/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY || ''}` },
+      });
+    } catch (error) {
+      log(`Resend status check failed: ${error.message}`);
+      return;
+    }
+    const body = await res.text();
+    if (!res.ok) {
+      log(`Resend status check HTTP ${res.status}: ${body.slice(0, 300)}`);
+      return;
+    }
+    let data = {};
+    try { data = JSON.parse(body); } catch { /* ignore */ }
+    const event = data.last_event || 'unknown';
+    log(`Resend status (check ${attempt}): ${event}; from: ${data.from || 'n/a'}; to: ${(data.to || []).join(', ') || 'n/a'}; subject: ${data.subject || 'n/a'}.`);
+    if (['delivered', 'bounced', 'complained', 'canceled', 'failed'].includes(event)) return;
+  }
+}
+
 (async () => {
   useFallbackSecrets();
   const dataDir = process.env.FX_DATA_DIR
@@ -104,6 +129,7 @@ function useFallbackSecrets() {
   log(`Sending digest to ${delivery.to.join(', ')} (scheduled close ${closeLabel})...`);
   const result = await engine.sendDigestInternal();
   log(`Digest sent for ${state.asOfDate}. Resend id: ${result.id || 'n/a'}.`);
+  if (result.id) await reportDelivery(result.id);
 })().catch((error) => {
   console.error(`[fx-daily ${stamp()}] FAILED: ${error.message}`);
   process.exit(1);
