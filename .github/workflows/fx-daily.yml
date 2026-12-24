@@ -6,7 +6,11 @@ name: Kestrel FX daily scan
 
 on:
   schedule:
-    - cron: "15 22 * * *" # every day at 22:15 UTC (GitHub can start it a few minutes late)
+    # New York session open is 9:30 New York time: 14:30 UTC in winter, 13:30 UTC in summer.
+    # GitHub cron uses UTC, so the job checks New York time itself and runs only between
+    # 9:30 and 11:14 New York time, Monday to Friday. The 3 UTC times cover both winter and summer
+    # and allow for GitHub starting the job late.
+    - cron: "30 13,14,15 * * 1-5"
   workflow_dispatch: # manual run from the Actions tab
     inputs:
       dry_run:
@@ -14,7 +18,7 @@ on:
         type: boolean
         default: false
       force_send:
-        description: "Send the latest digest now, even if no new daily bar exists for today or it was already sent (test email)"
+        description: "Send the latest digest now, even if it was already sent (test email)"
         type: boolean
         default: false
 
