@@ -2,7 +2,6 @@
 
 // Email helpers for the gold scalper job: Resend sender, secret fallback, email templates.
 
-const SYMBOL = 'GC=F';
 const STOP_ATR_MULT = 4;
 const DAILY_ATR_MIN_PCT = 1.6;
 
@@ -65,7 +64,7 @@ function buildSignalEmail(scan, signal) {
   const lines = [
     'KESTREL GOLD - 15-MINUTE BREAKOUT SIGNAL',
     '',
-    `Pair        : GOLD (${SYMBOL})`,
+    'Pair        : GOLD (XAU/USD)',
     `Side        : ${dir}`,
     `Entry ref   : ${fmt(signal.entry)} (close of the ${signal.barTime} UTC 15m bar; fills at the next bar open)`,
     `Stop        : ${fmt(signal.stop)} (${fmt(stopPts)} USD/oz = ${STOP_ATR_MULT} x ATR(14) ${fmt(signal.atr)})`,
@@ -77,13 +76,14 @@ function buildSignalEmail(scan, signal) {
     `  First 15m close outside the range: ${fmt(signal.entry)}`,
     `  Daily trend (${scan.daily.date} close ${fmt(scan.daily.close)} vs 50-day EMA ${fmt(scan.daily.ema50)}): ${scan.daily.close >= scan.daily.ema50 ? 'up, buys only' : 'down, sells only'}`,
     `  Daily ATR ${fmt(scan.daily.atr)} = ${fmt(scan.daily.atrPct, 2)}% of price (minimum ${DAILY_ATR_MIN_PCT}%)`,
+    `  Data source: ${scan.source || 'tokenized gold 15m bars'}`,
     '',
     'One signal a day. Place the order and the stop with your broker. Exit at 18:00 UTC whatever happens.',
     'Research signal only. Gold trading carries high risk. Past results do not guarantee future returns. This is not financial advice.',
   ];
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111">
 <h2>Kestrel Gold: ${dir} signal</h2>
-<p><b>Pair:</b> GOLD (${SYMBOL})<br><b>Side:</b> ${dir}<br>
+<p><b>Pair:</b> GOLD (XAU/USD)<br><b>Side:</b> ${dir}<br>
 <b>Entry reference:</b> ${fmt(signal.entry)} (15m close ${signal.barTime} UTC; fills at next open)<br>
 <b>Stop:</b> ${fmt(signal.stop)} (${fmt(stopPts)} USD/oz)<br>
 <b>Exit:</b> ${signal.date} 18:00 UTC close. No target, no trailing stop.<br>
@@ -113,7 +113,8 @@ function buildSummaryEmail(scan, state) {
     lines.push(`Daily trend: ${scan.daily.close >= scan.daily.ema50 ? 'up' : 'down'} (close ${fmt(scan.daily.close)} vs 50-day EMA ${fmt(scan.daily.ema50)}).`);
     lines.push(`Daily ATR filter: ${fmt(scan.daily.atrPct, 2)}% of price (need ${DAILY_ATR_MIN_PCT}%) -> ${scan.daily.atrOk ? 'pass' : 'blocked'}.`);
   }
-  lines.push(`Latest completed 15m bar: ${scan.latest ? `${scan.latest.time} UTC, close ${fmt(scan.latest.close)}` : 'none'}${scan.stale ? ` (STALE: ${scan.staleMinutes} minutes old; Yahoo intraday feed is behind)` : ''}.`);
+  lines.push(`Latest completed 15m bar: ${scan.latest ? `${scan.latest.time} UTC, close ${fmt(scan.latest.close)}` : 'none'}${scan.stale ? ` (STALE: ${scan.staleMinutes} minutes old)` : ''}.`);
+  lines.push(`Data source: ${scan.source || 'tokenized gold 15m bars'}.`);
   lines.push('', 'Next scan: tomorrow from 08:00 UTC. One trade a day at most.', 'Research signal only. Not financial advice.');
   const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#111"><h2>Kestrel Gold summary: ${state.date}</h2><pre style="white-space:pre-wrap;font-family:inherit">${lines.slice(2).join('\n')}</pre></div>`;
   return { subject, text: lines.join('\n'), html };
