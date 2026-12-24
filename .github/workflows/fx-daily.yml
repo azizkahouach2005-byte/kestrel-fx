@@ -13,6 +13,10 @@ on:
         description: "Scan and print signals only; do not send email"
         type: boolean
         default: false
+      force_send:
+        description: "Send the latest digest now, even if no new daily bar exists for today or it was already sent (test email)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +28,9 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    # The secrets live in this GitHub environment (Settings -> Environments -> gg).
+    # Repository secrets with the same names also work if you prefer that.
+    environment: gg
     timeout-minutes: 15
     steps:
       - name: Check out the code
@@ -34,12 +41,12 @@ jobs:
         with:
           node-version: 24
 
+      # data/ holds the data cache and the "last digest sent" record.
+      # The cache keeps that record between runs, so a re-run does not send the same digest twice.
       # The engine is stored in four readable parts: src/fx-parts/01.js ... 04.js
       - name: Join engine parts
         run: cat src/fx-parts/01.js src/fx-parts/02.js src/fx-parts/03.js src/fx-parts/04.js > src/fx.js
 
-      # data/ holds the data cache and the "last digest sent" record.
-      # The cache keeps that record between runs, so a re-run does not send the same digest twice.
       - name: Restore FX data state
         uses: actions/cache@v4
         with:
@@ -53,4 +60,9 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           DIGEST_TO: ${{ secrets.DIGEST_TO }}
           DIGEST_FROM: ${{ secrets.DIGEST_FROM }}
-        run: node scripts/fx-daily.js ${{ inputs.dry_run && '--dry-run' || '' }}
+          # Fallback: the secrets in the "gg" environment may have other names.
+          # The job picks the one that looks like a Resend key (re_...) as the key,
+          # and the one that looks like an email address as the recipient.
+          DIGEST_EXTRA_A: ${{ secrets.FOREX }}
+          DIGEST_EXTRA_B: ${{ secrets.AGENT }}
+        run: node scripts/fx-daily.js ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.force_send && '--force-send' || '' }}
