@@ -1,19 +1,22 @@
 'use strict';
 
-// Kestrel Gold: London opening-range breakout on 15-minute XAU/USD spot gold.
+// Kestrel Gold: same-day London scalp on 15-minute XAU/USD spot gold.
 // Data: XAUS XAU/USD spot (primary), OKX XAUT/USDT / KuCoin PAXG/USDT tokenized gold (fallback); see gold-data.js.
 //
-// Rules, tested on spot XAU/USD 15m OHLC over 2021-01 to 2026-09 (scripts/gold-backtest.js --strategy=london --source=xauusd):
-// 454 trades, 56.6% win, +0.24R average, profit factor 1.60, max drawdown 20.9% at 0.30 USD/oz round-trip cost.
-// Flat 2022: +21.5R. Rising 2023-2025: +17.8R, +53.1R, +58.9R. Falling 2026 (Mar-Sep): -4.7R. Choppy 2021: -38.3R.
+// Rules, tested on spot XAU/USD 15m OHLC over 2021-01 to 2026-09 (scripts/gold-backtest.js --strategy=scalp --source=xauusd):
+// 1092 trades, 44.7% win, +0.054R average, profit factor 1.15, max drawdown 13.8% at 0.30 USD/oz round-trip cost.
+// Flat 2022: +5.3R. Rising 2023-2025: +17.3R, +14.2R, +27.5R. Falling 2026 (Mar-Sep): +5.3R. Choppy 2021: -10.6R.
+// At 0.50 USD/oz cost: PF 1.09, still positive in 2022-2026. 2024-2026 (after the tuning window): PF 1.26, max DD 6.1%.
+// Every trade opens and closes in the same London session. Median hold 3h15m, max 5h45m.
 //   Range  : high and low of 08:00-11:00 London time.
-//   Trend  : trade only with the daily trend: previous daily close above/below its 50-day EMA.
-//   Entry  : first 15-minute close beyond the range between 11:00 and 14:00 London time.
-//   Stop   : 1 x daily ATR(14) from the entry. At +1R move the stop to entry + 0.1R.
-//   Trail  : after that, the stop trails 1.5R behind the best price since entry. No fixed target.
-//   Hold   : until the stop is hit (can take days). Up to 3 positions, 0.5% risk each. One new trade a day.
+//   Filter : range width must be at least 2.25 x ATR(14, 15m).
+//   Trend  : trade only with the 15m trend: close beyond the 50-bar EMA and the EMA50 sloping the same way over 1 hour (4 bars).
+//   Entry  : first 15m close beyond the range between 11:00 and 14:30 London time. Enter at market at the signal close.
+//   Stop   : 4 x ATR(14, 15m) from the signal close. At +1R move the stop to the entry (break-even). No trail.
+//   Target : 2.5R from the signal close.
+//   Exit   : stop, target, or the close of the 17:00 London bar (17:15 London time), whichever comes first. One trade a day. No overnight hold.
 //
-// Runs on GitHub Actions every 15 minutes, around the clock, so trailing stops are watched overnight.
+// Runs on GitHub Actions every 15 minutes during the London session window (06:00-18:45 UTC, Monday to Friday).
 //   node scripts/gold-scalper.js              normal run
 //   node scripts/gold-scalper.js --dry-run    print state and market, send nothing, change nothing
 //   node scripts/gold-scalper.js --test-email send a test entry email, change nothing
@@ -26,14 +29,20 @@ const { fetchGoldData } = require('./gold-data');
 const BAR_MS = 15 * 60 * 1000;
 const RANGE_START_MIN = 8 * 60; // 08:00 London
 const RANGE_END_MIN = 11 * 60; // 11:00 London
-const ENTRY_END_MIN = 14 * 60; // 14:00 London
-const MAX_POS = 3;
+const ENTRY_START_MIN = 11 * 60; // 11:00 London
+const ENTRY_END_MIN = 14 * 60 + 30; // 14:30 London
+const EXIT_MIN = 17 * 60; // first bar starting at or after 17:00 London closes the trade (17:15 London)
+const STOP_ATR_MULT = 4; // stop = 4 x ATR(14, 15m)
+const TARGET_R = 2.5; // target = 2.5R
+const MIN_RANGE_ATR = 2.25; // range width >= 2.25 x ATR(14, 15m)
+const SLOPE_BARS = 4; // EMA50 vs its value 1 hour (4 bars) ago
+const BE_AT_R = 1; // at +1R move the stop to the entry
 const RISK_PCT = 0.005;
-const TRAIL_R = 1.5;
 const SUMMARY_MIN = 18 * 60; // 18:00 UTC end-of-day summary
 // Only open a trade on a bar that closed in the last 30 minutes. Bars from a missed run can still
 // move stops, but they are too old to enter on.
 const MAX_SIGNAL_AGE_MS = 30 * 60 * 1000;
+const STATE_VERSION = 3;
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
@@ -90,7 +99,7 @@ function atrSeries(bars, len) {
   return out;
 }
 
-// Previous completed daily bar before dateKey: close, 50-day EMA and ATR(14).
+// Previous completed daily bar before dateKey: close, 50-day EMA and ATR(14). Used for the daily summary only.
 function dailyContext(dailyBars, dateKey) {
   const closes = dailyBars.map((b) => b.close);
   const e50 = ema(closes, 50);
@@ -110,12 +119,12 @@ function dailyContext(dailyBars, dateKey) {
   };
 }
 
-const openLine = (p) => `${p.side === 1 ? 'LONG' : 'SHORT'} from ${fmt(p.entry)}, stop now ${fmt(p.stop)}${p.active ? ' (trailing)' : ''}, opened ${utcTime(p.entryMs)} UTC`;
+const openLine = (p) => `${p.side === 1 ? 'LONG' : 'SHORT'} from ${fmt(p.entry)}, stop now ${fmt(p.stop)}${p.be ? ' (break-even)' : ''}, opened ${utcTime(p.entryMs)} UTC`;
 
 async function loadState(statePath) {
   try {
     const parsed = JSON.parse(await fs.readFile(statePath, 'utf8'));
-    if (parsed && parsed.version === 2) return parsed;
+    if (parsed && parsed.version === STATE_VERSION) return parsed;
   } catch (error) {
     if (error.code !== 'ENOENT') log(`State read warning: ${error.message}`);
   }
@@ -172,14 +181,23 @@ async function main() {
   else log('Daily context: not available.');
 
   if (testEmail) {
-    if (!dailyNow || !latest) throw new Error('Not enough market data for a test email.');
-    const side = dailyNow.close >= dailyNow.ema50 ? 1 : -1;
+    if (!latest || bars.length < 15) throw new Error('Not enough market data for a test email.');
+    const closes = bars.map((b) => b.close);
+    const e50 = ema(closes, 50);
+    const atr = atrSeries(bars, 14);
+    const i = bars.length - 1;
+    const R = STOP_ATR_MULT * atr[i];
+    const slopeUp = i >= SLOPE_BARS && Number.isFinite(e50[i - SLOPE_BARS]) && e50[i] > e50[i - SLOPE_BARS];
+    const side = Number.isFinite(e50[i]) && latest.close >= e50[i] && slopeUp ? 1 : -1;
     const entry = latest.close;
-    const stop = side === 1 ? entry - dailyNow.atr : entry + dailyNow.atr;
+    const stop = side === 1 ? entry - R : entry + R;
+    const target = side === 1 ? entry + TARGET_R * R : entry - TARGET_R * R;
+    const trend = side === 1 ? 'up (close above 15m EMA50, EMA50 rose over the last hour)' : 'down (close below 15m EMA50, EMA50 fell over the last hour)';
     const mail = buildEntryEmail({
-      side, entry, stop, R: dailyNow.atr, barTime: scan.latest.time,
+      side, entry, stop, target, R, barTime: scan.latest.time,
       rangeHigh: range ? range.high : entry, rangeLow: range ? range.low : entry,
-      daily: dailyNow, source: feed.source, test: true,
+      rangeATR: range ? (range.high - range.low) / atr[i] : MIN_RANGE_ATR,
+      ema50: e50[i], trend, source: feed.source, test: true,
     });
     await sendEmail(mail.subject, mail.text, mail.html);
     return;
@@ -188,20 +206,20 @@ async function main() {
   const state = await loadState(statePath);
   if (!state) {
     if (dryRun) {
-      log('Dry run: no state file yet; the first live run will start tracking at the latest closed bar.');
+      log('Dry run: no current state file; the first live run will start tracking at the latest closed bar.');
       log('Dry run: no email sent, no state changed.');
       return;
     }
     if (!latest) throw new Error('No closed gold bars from the feed.');
-    const fresh = { version: 2, lastT: latest.t, positions: [], pending: null, tradedDays: {}, events: [], summaryDate: null, range: null };
+    const fresh = { version: STATE_VERSION, lastT: latest.t, position: null, tradedDays: {}, events: [], summaryDate: null };
     await fs.writeFile(statePath, JSON.stringify(fresh, null, 2));
     log(`First run: started tracking at bar ${scan.latest.time} UTC. No historical trades opened, no email sent.`);
     return;
   }
 
   if (dryRun) {
-    log(`State: ${state.positions.length} open position(s), pending entry: ${state.pending ? 'yes' : 'no'}, last processed bar ${utcTime(state.lastT)} UTC.`);
-    for (const p of state.positions) log(`  ${openLine(p)}.`);
+    log(`State: ${state.position ? '1 open position' : 'no open position'}, last processed bar ${utcTime(state.lastT)} UTC.`);
+    if (state.position) log(`  ${openLine(state.position)}.`);
     const pendingBars = bars.filter((b) => b.t > state.lastT);
     log(`New completed bars to process: ${pendingBars.length}.`);
     log('Dry run: no email sent, no state changed.');
@@ -216,94 +234,105 @@ async function main() {
   const events = Array.isArray(state.events) ? state.events : [];
   const addEvent = (text) => events.push({ t: nowMs, date: todayUtc, text });
 
+  // 15m indicators over all fetched completed bars (same in the backtest: continuous EMA50 and ATR(14)).
+  const closes = bars.map((b) => b.close);
+  const e50 = ema(closes, 50);
+  const atr = atrSeries(bars, 14);
+
   for (const bar of newBars) {
     state.lastT = bar.t;
     const { date, minutes } = londonTime(bar.t);
     const barTime = utcTime(bar.t);
+    const barCloseMs = bar.t + BAR_MS;
 
-    // 1) Fill a pending entry at the open of the next bar (same London day).
-    if (state.pending && state.pending.date !== date) state.pending = null;
-    if (state.pending && state.pending.date === date) {
-      const pend = state.pending;
-      state.pending = null;
-      const perUnit = Math.abs(bar.open - pend.stop);
-      if (perUnit > 0 && state.positions.length < MAX_POS) {
-        state.positions.push({
-          side: pend.side, entry: bar.open, stop: pend.stop, R: pend.R, active: false, best: bar.open,
-          entryMs: bar.t, date, signalTime: pend.signalTime, signalClose: pend.signalClose,
-        });
-        const dir = pend.side === 1 ? 'LONG' : 'SHORT';
-        log(`Position opened: ${dir} at ${fmt(bar.open)}, stop ${fmt(pend.stop)}, R ${fmt(pend.R)}.`);
-        addEvent(`Opened ${dir} at ${fmt(bar.open)}, stop ${fmt(pend.stop)}.`);
-      } else {
-        log('Signal not filled: position limit reached or invalid stop.');
-      }
-    }
-
-    // 2) Manage open positions: initial stop, then trailing stop. Same order as the backtest.
-    for (let k = state.positions.length - 1; k >= 0; k -= 1) {
-      const p = state.positions[k];
+    // 1) Manage the open position on this bar. Same order as the backtest: stop, target, then break-even; then time exit.
+    const pos = state.position;
+    if (pos) {
       let exitPx = null;
-      if (p.side === 1) {
-        if (bar.low <= p.stop) exitPx = p.stop;
-        else {
-          if (!p.active && bar.high >= p.entry + p.R) { p.active = true; p.stop = p.entry + 0.1 * p.R; }
-          if (p.active) { p.best = Math.max(p.best, bar.high); p.stop = Math.max(p.stop, p.best - TRAIL_R * p.R); }
+      let why = '';
+      if (date > pos.date) {
+        // The 17:15 London exit was missed (bot was down). Close at the first price we see on a later day.
+        exitPx = bar.open;
+        why = 'time exit (late, London close)';
+      } else if (date === pos.date) {
+        if (pos.side === 1) {
+          if (bar.low <= pos.stop) { exitPx = pos.stop; why = pos.be ? 'break-even stop' : 'initial stop'; }
+          else if (bar.high >= pos.target) { exitPx = pos.target; why = `target (${TARGET_R}R)`; }
+          else if (!pos.be && bar.high >= pos.entry + BE_AT_R * pos.R) { pos.be = true; pos.stop = pos.entry; }
+        } else {
+          if (bar.high >= pos.stop) { exitPx = pos.stop; why = pos.be ? 'break-even stop' : 'initial stop'; }
+          else if (bar.low <= pos.target) { exitPx = pos.target; why = `target (${TARGET_R}R)`; }
+          else if (!pos.be && bar.low <= pos.entry - BE_AT_R * pos.R) { pos.be = true; pos.stop = pos.entry; }
         }
-      } else {
-        if (bar.high >= p.stop) exitPx = p.stop;
-        else {
-          if (!p.active && bar.low <= p.entry - p.R) { p.active = true; p.stop = p.entry - 0.1 * p.R; }
-          if (p.active) { p.best = Math.min(p.best, bar.low); p.stop = Math.min(p.stop, p.best + TRAIL_R * p.R); }
-        }
+        if (exitPx === null && minutes >= EXIT_MIN) { exitPx = bar.close; why = 'time exit (17:15 London)'; }
       }
       if (exitPx !== null) {
-        const r = (p.side === 1 ? exitPx - p.entry : p.entry - exitPx) / p.R;
-        const why = p.active ? 'trailing stop' : 'initial stop';
-        state.positions.splice(k, 1);
-        log(`Position closed: ${p.side === 1 ? 'LONG' : 'SHORT'} from ${fmt(p.entry)} at ${fmt(exitPx)} (${r >= 0 ? '+' : ''}${r.toFixed(2)}R, ${why}) on bar ${barTime} UTC.`);
-        addEvent(`Closed ${p.side === 1 ? 'LONG' : 'SHORT'} at ${fmt(exitPx)} (${r >= 0 ? '+' : ''}${r.toFixed(2)}R, ${why}).`);
+        const r = (pos.side === 1 ? exitPx - pos.entry : pos.entry - exitPx) / pos.R;
+        state.position = null;
+        log(`Position closed: ${pos.side === 1 ? 'LONG' : 'SHORT'} from ${fmt(pos.entry)} at ${fmt(exitPx)} (${r >= 0 ? '+' : ''}${r.toFixed(2)}R, ${why}) on bar ${barTime} UTC.`);
+        addEvent(`Closed ${pos.side === 1 ? 'LONG' : 'SHORT'} at ${fmt(exitPx)} (${r >= 0 ? '+' : ''}${r.toFixed(2)}R, ${why}).`);
         const mail = buildExitEmail({
-          side: p.side, entry: p.entry, exit: exitPx, r, entryTime: utcTime(p.entryMs), exitTime: barTime, reason: why,
-          remaining: state.positions.map(openLine), openedDate: p.date, source: feed.source,
+          side: pos.side, entry: pos.entry, exit: exitPx, r, entryTime: utcTime(pos.entryMs), exitTime: utcTime(barCloseMs), reason: why,
+          remaining: state.position ? [openLine(state.position)] : [], openedDate: pos.date, source: feed.source,
         });
         await sendEmail(mail.subject, mail.text, mail.html);
       }
     }
 
-    // 3) Look for today's first breakout close in the 11:00-14:00 London window.
-    if (minutes >= RANGE_END_MIN && minutes < ENTRY_END_MIN && !state.tradedDays[date] && !state.pending && state.positions.length < MAX_POS) {
-      if (nowMs - (bar.t + BAR_MS) > MAX_SIGNAL_AGE_MS) {
+    // 2) Look for today's signal at this bar's close (11:00-14:30 London, one trade a day).
+    if (!state.position && minutes >= ENTRY_START_MIN && minutes < ENTRY_END_MIN && !state.tradedDays[date]) {
+      if (nowMs - barCloseMs > MAX_SIGNAL_AGE_MS) {
         log(`Signal check skipped for bar ${barTime} UTC: it closed more than 30 minutes ago (missed run, market closed, or feed switch).`);
         continue;
       }
-      const rg = state.range && state.range.date === date ? state.range : rangeFor(date);
-      state.range = rg;
-      const prev = dailyContext(dailyBars, date);
-      if (rg && prev && Number.isFinite(prev.ema50) && Number.isFinite(prev.atr) && prev.atr > 0) {
-        const longSig = prev.close > prev.ema50 && bar.close > rg.high;
-        const shortSig = prev.close < prev.ema50 && bar.close < rg.low;
-        if (longSig || shortSig) {
-          const side = longSig ? 1 : -1;
-          const stop = side === 1 ? bar.close - prev.atr : bar.close + prev.atr;
-          state.tradedDays[date] = true;
-          state.pending = { side, stop, R: prev.atr, date, signalClose: bar.close, signalTime: barTime };
-          log(`Signal: ${side === 1 ? 'BUY' : 'SELL'} at close ${fmt(bar.close)}, stop ${fmt(stop)}, R ${fmt(prev.atr)}.`);
-          const mail = buildEntryEmail({
-            side, entry: bar.close, stop, R: prev.atr, barTime, rangeHigh: rg.high, rangeLow: rg.low,
-            daily: prev, source: feed.source,
-          });
-          await sendEmail(mail.subject, mail.text, mail.html);
+      const i = bars.findIndex((b) => b.t === bar.t);
+      const rg = rangeFor(date);
+      const a = i >= 0 ? atr[i] : NaN;
+      const e = i >= 0 ? e50[i] : NaN;
+      const ePrev = i >= SLOPE_BARS ? e50[i - SLOPE_BARS] : NaN;
+      if (rg && Number.isFinite(a) && a > 0 && Number.isFinite(e) && Number.isFinite(ePrev)) {
+        const rangeW = rg.high - rg.low;
+        const rangeATR = rangeW / a;
+        if (rangeATR >= MIN_RANGE_ATR) {
+          const up = bar.close > e && e > ePrev;
+          const down = bar.close < e && e < ePrev;
+          const longSig = up && bar.close > rg.high;
+          const shortSig = down && bar.close < rg.low;
+          if (longSig || shortSig) {
+            const side = longSig ? 1 : -1;
+            const R = STOP_ATR_MULT * a;
+            const entry = bar.close;
+            const stop = side === 1 ? entry - R : entry + R;
+            const target = side === 1 ? entry + TARGET_R * R : entry - TARGET_R * R;
+            state.tradedDays[date] = true;
+            state.position = {
+              side, entry, stop, target, R, be: false, date,
+              entryMs: barCloseMs, signalTime: barTime, rangeHigh: rg.high, rangeLow: rg.low,
+              rangeATR, atr: a, ema50: e,
+            };
+            log(`Signal: ${side === 1 ? 'BUY' : 'SELL'} at close ${fmt(entry)}, stop ${fmt(stop)}, target ${fmt(target)}, R ${fmt(R)} (range ${fmt(rangeATR, 2)} x ATR).`);
+            addEvent(`Opened ${side === 1 ? 'LONG' : 'SHORT'} at ${fmt(entry)}, stop ${fmt(stop)}, target ${fmt(target)}.`);
+            const trend = side === 1
+              ? `up (close ${fmt(entry)} above 15m EMA50, EMA50 rose over the last hour)`
+              : `down (close ${fmt(entry)} below 15m EMA50, EMA50 fell over the last hour)`;
+            const mail = buildEntryEmail({
+              side, entry, stop, target, R, barTime, rangeHigh: rg.high, rangeLow: rg.low, rangeATR,
+              rangeW, ema50: e, trend, source: feed.source,
+            });
+            await sendEmail(mail.subject, mail.text, mail.html);
+          }
+        } else {
+          log(`Signal check for bar ${barTime} UTC: range width ${fmt(rangeW)} = ${fmt(rangeATR, 2)} x ATR, below the ${MIN_RANGE_ATR} x ATR minimum. No trade.`);
         }
       }
     }
   }
 
-  // 4) End-of-day summary at 18:00 UTC, once a day, Monday to Friday.
+  // 3) End-of-day summary at 18:00 UTC, once a day, Monday to Friday.
   if (utcMinutes(nowMs) >= SUMMARY_MIN && isWeekday(nowMs) && state.summaryDate !== todayUtc) {
     const mail = buildSummaryEmail({
       date: todayUtc,
-      openLines: state.positions.map(openLine),
+      openLines: state.position ? [openLine(state.position)] : [],
       events: events.filter((e) => e.date === todayUtc).map((e) => e.text),
       range, daily: dailyNow, latest: scan.latest, source: feed.source,
     });
@@ -311,11 +340,10 @@ async function main() {
     state.summaryDate = todayUtc;
   }
 
-  // 5) Save state; drop records older than 7 days.
+  // 4) Save state; drop records older than 7 days.
   const cutoff = utcDate(nowMs - 7 * 86400000);
   for (const d of Object.keys(state.tradedDays)) if (d < cutoff) delete state.tradedDays[d];
   state.events = events.filter((e) => e.date >= cutoff);
-  state.range = range;
   await fs.writeFile(statePath, JSON.stringify(state, null, 2));
 }
 
