@@ -1,10 +1,11 @@
 'use strict';
 
-// Kestrel Gold: London opening-range breakout on 15-minute gold (XAU/USD) tokenized-gold feeds.
-// Data: KuCoin PAXG/USDT (primary), OKX XAUT/USDT (fallback); see gold-data.js.
+// Kestrel Gold: London opening-range breakout on 15-minute XAU/USD spot gold.
+// Data: XAUS XAU/USD spot (primary), OKX XAUT/USDT / KuCoin PAXG/USDT tokenized gold (fallback); see gold-data.js.
 //
-// Rules, tested in scripts/gold-backtest.js --strategy=london --source=xaut over 2022-07-19 to 2026-12-24
-// (347 trades, 57.6% win, +0.35R average, profit factor 1.86, max drawdown 9.2% at 0.30 USD/oz round-trip cost):
+// Rules, tested on spot XAU/USD 15m OHLC over 2021-01 to 2026-09 (scripts/gold-backtest.js --strategy=london --source=xauusd):
+// 454 trades, 56.6% win, +0.24R average, profit factor 1.60, max drawdown 20.9% at 0.30 USD/oz round-trip cost.
+// Flat 2022: +21.5R. Rising 2023-2025: +17.8R, +53.1R, +58.9R. Falling 2026 (Mar-Sep): -4.7R. Choppy 2021: -38.3R.
 //   Range  : high and low of 08:00-11:00 London time.
 //   Trend  : trade only with the daily trend: previous daily close above/below its 50-day EMA.
 //   Entry  : first 15-minute close beyond the range between 11:00 and 14:00 London time.
@@ -30,6 +31,9 @@ const MAX_POS = 3;
 const RISK_PCT = 0.005;
 const TRAIL_R = 1.5;
 const SUMMARY_MIN = 18 * 60; // 18:00 UTC end-of-day summary
+// Only open a trade on a bar that closed in the last 30 minutes. Bars from a missed run can still
+// move stops, but they are too old to enter on.
+const MAX_SIGNAL_AGE_MS = 30 * 60 * 1000;
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
@@ -205,6 +209,10 @@ async function main() {
   }
 
   const newBars = bars.filter((b) => b.t > state.lastT);
+  const oldest = bars[0] || null;
+  if (oldest && newBars.length && oldest.t > state.lastT + BAR_MS) {
+    log(`Data gap warning: feed starts at ${utcTime(oldest.t)} UTC, last processed bar was ${utcTime(state.lastT)} UTC. Bars in between are skipped.`);
+  }
   const events = Array.isArray(state.events) ? state.events : [];
   const addEvent = (text) => events.push({ t: nowMs, date: todayUtc, text });
 
@@ -265,6 +273,10 @@ async function main() {
 
     // 3) Look for today's first breakout close in the 11:00-14:00 London window.
     if (minutes >= RANGE_END_MIN && minutes < ENTRY_END_MIN && !state.tradedDays[date] && !state.pending && state.positions.length < MAX_POS) {
+      if (nowMs - (bar.t + BAR_MS) > MAX_SIGNAL_AGE_MS) {
+        log(`Signal check skipped for bar ${barTime} UTC: it closed more than 30 minutes ago (missed run, market closed, or feed switch).`);
+        continue;
+      }
       const rg = state.range && state.range.date === date ? state.range : rangeFor(date);
       state.range = rg;
       const prev = dailyContext(dailyBars, date);
