@@ -2,12 +2,12 @@ name: Kestrel Gold scalper
 
 # Scans gold (XAU/USD) 15-minute bars for the London opening-range breakout (08:00-11:00 London range,
 # entry 11:00-14:00 London) and manages open positions with a trailing stop.
-# GitHub cron uses UTC: runs every 15 minutes, around the clock, so stops are watched overnight.
+# GitHub cron uses UTC: runs every 15 minutes (*/15), around the clock, so stops are watched overnight.
 # The script only acts on completed 15-minute bars. Entries: at most one new trade a day, up to 3 open.
 
 on:
   schedule:
-    - cron: "2,17,32,47 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch: # manual run from the Actions tab
     inputs:
       dry_run:
