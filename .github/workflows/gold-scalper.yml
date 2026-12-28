@@ -76,7 +76,7 @@ jobs:
           DIGEST_TO: ${{ secrets.DIGEST_TO }}
           DIGEST_FROM: ${{ secrets.DIGEST_FROM }}
           # Fallback: the secrets may be saved under other names.
-          # AZIZ = Resend key (re_...), AZIZZ = email address.
+          # AZIZ = Resend key (re_...), AIZZZ = email address.
           GOLD_EXTRA_A: ${{ secrets.AZIZ }}
           GOLD_EXTRA_B: ${{ secrets.AIZZZ }}
         run: node scripts/gold-scalper.js ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.test_email && '--test-email' || '' }}
