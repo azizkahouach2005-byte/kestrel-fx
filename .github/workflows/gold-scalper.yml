@@ -2,15 +2,24 @@ name: Kestrel Gold scalper
 
 # Scans gold (XAU/USD) 15-minute bars for a same-day London scalp: opening range 08:00-11:00 London,
 # entry on the first 15m close outside the range between 11:00 and 14:30 London (with the 15m EMA50 trend),
-# stop 4 x ATR(14,15m), target 2.5R, stop to break-even at +1R, forced exit at 17:15 London time.
-# GitHub cron uses UTC: runs every 15 minutes from 06:00 to 18:45 UTC, Monday to Friday (covers London in winter and summer).
+# stop 4 x ATR(14, 15m), target 2.5R, stop to break-even at +1R, forced exit at 17:15 London time.
 # The script only acts on completed 15-minute bars. One trade a day at most; no overnight hold.
+#
+# Trigger: GitHub's cron is often hours late (December 2026: most workflows run 1-3 times a day).
+# So every run starts the NEXT run by itself (workflow_dispatch) for the next 15-minute slot.
+# The new run waits in its first step until that slot, then scans. The cron entry below is only a
+# fallback: whenever GitHub fires it, it restarts the chain if it ever stopped. A run that fails
+# still dispatches the next one. Manual runs and test runs do not change the cadence.
 
 on:
   schedule:
-    - cron: "*/15 6-18 * * 1-5"
+    - cron: "*/15 * * * *" # fallback restart for the chain (GitHub cron is late; the chain keeps the timing)
   workflow_dispatch: # manual run from the Actions tab
     inputs:
+      start_at:
+        description: "UTC time (ISO) to wait for before scanning; set by the chain for the next 15-minute slot"
+        type: string
+        default: ""
       dry_run:
         description: "Scan and print only; do not send email"
         type: boolean
@@ -22,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  actions: write # needed to dispatch the next run in the chain
 
 concurrency:
   group: kestrel-gold-scalper
@@ -32,10 +42,19 @@ jobs:
     runs-on: ubuntu-latest
     # Secrets live in the "gg" environment and in repository secrets.
     environment: gg
-    timeout-minutes: 10
+    # The first step can wait up to 15 minutes for the next slot; the scan itself takes under a minute.
+    timeout-minutes: 30
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
+
+      - name: Wait for the next 15-minute slot
+        env:
+          START_AT: ${{ inputs.start_at }}
+        run: |
+          SLEEP=$(node -e 'const s = Date.parse(process.env.START_AT || ""); const d = Number.isFinite(s) ? Math.floor((s - Date.now()) / 1000) : 0; console.log(Math.max(0, Math.min(d, 1500)));')
+          echo "Waiting ${SLEEP}s before the scan."
+          if [ "$SLEEP" -gt 0 ]; then sleep "$SLEEP"; fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -59,5 +78,26 @@ jobs:
           # Fallback: the secrets may be saved under other names.
           # AZIZ = Resend key (re_...), AZIZZ = email address.
           GOLD_EXTRA_A: ${{ secrets.AZIZ }}
-          GOLD_EXTRA_B: ${{ secrets.AZIZZ }}
+          GOLD_EXTRA_B: ${{ secrets.AIZZZ }}
         run: node scripts/gold-scalper.js ${{ inputs.dry_run && '--dry-run' || '' }} ${{ inputs.test_email && '--test-email' || '' }}
+
+      - name: Dispatch the next run
+        if: ${{ !cancelled() && !inputs.dry_run && !inputs.test_email }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEXT=$(node -e 'const slot = Math.ceil((Date.now() + 20000) / 900000) * 900000; console.log(new Date(slot + 5000).toISOString());')
+          echo "Next run at ${NEXT}."
+          for attempt in 1 2 3; do
+            if curl -fsS -o /dev/null -w "dispatch HTTP %{http_code}\n" -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/gold-scalper.yml/dispatches" \
+              -d "{\"ref\":\"main\",\"inputs\":{\"start_at\":\"${NEXT}\"}}"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Dispatch failed." >&2
+          exit 1
