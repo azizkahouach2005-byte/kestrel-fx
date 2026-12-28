@@ -14,7 +14,7 @@ function fmt(value, digits = 2) {
   return Number(value).toFixed(digits);
 }
 
-// Secrets may be saved under other names (AZIZ = Resend key, AIZZZ = email address).
+// Secrets may be saved under other names (AZIZ = Resend key, AZIZZ = email address).
 function useFallbackSecrets() {
   const extras = [
     ['GOLD_EXTRA_A', process.env.GOLD_EXTRA_A],
