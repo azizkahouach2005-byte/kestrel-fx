@@ -16,7 +16,8 @@
 //   Target : 2.5R from the signal close.
 //   Exit   : stop, target, or the close of the 17:00 London bar (17:15 London time), whichever comes first. One trade a day. No overnight hold.
 //
-// Runs on GitHub Actions every 15 minutes during the London session window (06:00-18:45 UTC, Monday to Friday).
+// Runs on GitHub Actions every 15 minutes. GitHub's cron is often hours late, so each run dispatches the next
+// run for the next 15-minute slot (workflow_dispatch); the cron entry is only a fallback that restarts the chain.
 //   node scripts/gold-scalper.js              normal run
 //   node scripts/gold-scalper.js --dry-run    print state and market, send nothing, change nothing
 //   node scripts/gold-scalper.js --test-email send a test entry email, change nothing
@@ -328,8 +329,8 @@ async function main() {
     }
   }
 
-  // 3) End-of-day summary at 18:00 UTC, once a day, Monday to Friday.
-  if (utcMinutes(nowMs) >= SUMMARY_MIN && isWeekday(nowMs) && state.summaryDate !== todayUtc) {
+  // 3) End-of-day summary at 18:00 UTC, once a day, every day (weekends say the market is closed).
+  if (utcMinutes(nowMs) >= SUMMARY_MIN && state.summaryDate !== todayUtc) {
     const mail = buildSummaryEmail({
       date: todayUtc,
       openLines: state.position ? [openLine(state.position)] : [],
