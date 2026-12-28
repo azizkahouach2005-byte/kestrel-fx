@@ -14,7 +14,7 @@ function fmt(value, digits = 2) {
   return Number(value).toFixed(digits);
 }
 
-// Secrets may be saved under other names (AZIZ = Resend key, AZIZZ = email address).
+// Secrets may be saved under other names (AZIZ = Resend key, AIZZZ = email address).
 function useFallbackSecrets() {
   const extras = [
     ['GOLD_EXTRA_A', process.env.GOLD_EXTRA_A],
@@ -132,11 +132,14 @@ function buildExitEmail(info) {
 function buildSummaryEmail(info) {
   const { date, openLines, events, range, latest, source } = info;
   const head = openLines.length ? `${openLines.length} open position${openLines.length === 1 ? '' : 's'}` : 'no open positions';
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const weekend = weekday === 0 || weekday === 6;
   const subject = `Kestrel Gold day summary ${date}: ${head}`;
   const lines = [
     'KESTREL GOLD - LONDON SCALP: END OF DAY SUMMARY',
     '',
     `Date (UTC)  : ${date}`,
+    ...(weekend ? ['Market      : gold is closed today (weekend). No session, no signals.'] : []),
     '',
     'Today:',
     ...(events.length ? events.map((e) => `  ${e}`) : ['  No trades today.']),
